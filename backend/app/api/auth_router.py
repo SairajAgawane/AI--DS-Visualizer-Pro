@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field, validator
 from sqlalchemy.orm import Session
 
@@ -28,10 +28,15 @@ def _password_hash(password: str, salt: str | None = None) -> str:
     return f"{salt}${digest}"
 
 
-def _password_ok(password: str, encoded: str) -> bool:
-    salt, expected = encoded.split("$", 1)
-    actual = _password_hash(password, salt).split("$", 1)[1]
-    return hmac.compare_digest(actual, expected)
+def _password_ok(password: str, encoded: str | None) -> bool:
+    if not encoded or "$" not in encoded:
+        return False
+    try:
+        salt, expected = encoded.split("$", 1)
+        actual = _password_hash(password, salt).split("$", 1)[1]
+        return hmac.compare_digest(actual, expected)
+    except Exception:
+        return False
 
 
 def _token(user: User) -> str:
@@ -45,6 +50,108 @@ def _token(user: User) -> str:
     raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
     signature = hmac.new(TOKEN_SECRET.encode(), raw.encode(), hashlib.sha256).hexdigest()
     return f"{raw}.{signature}"
+
+
+def _decode_token(authorization: str | None) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid authentication token",
+        )
+    raw_token = authorization.split("Bearer ", 1)[1].strip()
+    try:
+        parts = raw_token.split(".")
+        if len(parts) != 2:
+            raise ValueError("Malformed token")
+        raw_b64, signature = parts
+        expected_sig = hmac.new(TOKEN_SECRET.encode(), raw_b64.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected_sig):
+            raise ValueError("Invalid signature")
+        padding = "=" * (-len(raw_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(raw_b64 + padding).decode())
+        exp = payload.get("exp")
+        if not exp or float(exp) < datetime.utcnow().timestamp():
+            raise ValueError("Token expired")
+        return payload
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+        )
+
+
+def get_authenticated_user(authorization: str | None = Header(None), db: Session = Depends(get_db)) -> User:
+    payload = _decode_token(authorization)
+    user_id = payload.get("sub")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+        )
+    if getattr(user, "status", "active") == "inactive":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is currently disabled. Please contact an administrator.",
+        )
+    return user
+
+
+def get_admin_user(user: User = Depends(get_authenticated_user)) -> User:
+    if getattr(user, "role", "user") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied. You do not have administrator permissions.",
+        )
+    return user
+
+
+def ensure_admin_account(
+    db: Session,
+    email_override: str | None = None,
+    password_override: str | None = None,
+) -> dict:
+    """Create or synchronize the administrator account from configuration."""
+    admin_email = (email_override or os.getenv("ADMIN_EMAIL", "admin@visualizer.pro")).strip().lower()
+    admin_pwd = (password_override or os.getenv("ADMIN_PASSWORD") or "").strip()
+    if not admin_pwd:
+        return {"synced": False, "reason": "ADMIN_PASSWORD not configured"}
+
+    admin_user = db.query(User).filter(User.email == admin_email).first()
+    if admin_user:
+        changed = False
+        if getattr(admin_user, "role", None) != "admin":
+            admin_user.role = "admin"
+            changed = True
+        if getattr(admin_user, "status", None) != "active":
+            admin_user.status = "active"
+            changed = True
+        if not _password_ok(admin_pwd, admin_user.password_hash):
+            admin_user.password_hash = _password_hash(admin_pwd)
+            changed = True
+        if changed:
+            db.commit()
+        return {"synced": True, "email": admin_email, "updated": changed}
+
+    now_dt = datetime.utcnow()
+    admin_user = User(
+        name="System Administrator",
+        email=admin_email,
+        role="admin",
+        status="active",
+        password_hash=_password_hash(admin_pwd),
+        first_login_at=now_dt,
+        last_login=now_dt,
+        last_active_date=now_dt.strftime("%Y-%m-%d"),
+        total_login_count=1,
+        current_streak=0,
+        longest_streak=0,
+    )
+    db.add(admin_user)
+    db.commit()
+    return {"synced": True, "email": admin_email, "created": True}
 
 
 def _update_user_streak(user: User):
@@ -235,7 +342,7 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
             "message": "Your account is currently disabled. Please contact an administrator.",
         }
 
-    # Check role if expected_role is 'admin'
+    # Check role separation
     user_role = getattr(user, "role", "user") or "user"
     if request.expected_role == "admin" and user_role != "admin":
         failed_act = LoginActivity(
@@ -251,6 +358,21 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
             "success": False,
             "error": "Access denied",
             "message": "Invalid administrator credentials.",
+        }
+    if request.expected_role == "user" and user_role == "admin":
+        failed_act = LoginActivity(
+            user_id=user.id,
+            user_name=user.name,
+            email=request.email,
+            role=user_role,
+            status="failed",
+        )
+        db.add(failed_act)
+        db.commit()
+        return {
+            "success": False,
+            "error": "Role mismatch",
+            "message": "Administrator accounts must sign in using the Admin Login tab.",
         }
 
     # Update streak and login stats
@@ -269,6 +391,11 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     db.refresh(user)
 
     return _response(user)
+
+
+@router.get("/me")
+def get_me(user: User = Depends(get_authenticated_user)):
+    return {"success": True, "user": _response(user)["user"]}
 
 
 @router.post("/google")
@@ -316,6 +443,12 @@ def google_login(request: GoogleRequest, db: Session = Depends(get_db)):
             )
             db.add(user)
         else:
+            if getattr(user, "status", "active") == "inactive":
+                return {
+                    "success": False,
+                    "error": "Account disabled",
+                    "message": "Your account is currently disabled. Please contact an administrator.",
+                }
             if not user.google_sub:
                 user.google_sub = profile["sub"]
             _update_user_streak(user)

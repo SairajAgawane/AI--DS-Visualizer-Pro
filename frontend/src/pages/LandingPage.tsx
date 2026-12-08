@@ -4,8 +4,20 @@ import {
   Play, Terminal, Code2, BarChart3, Bot, Target,
   Mail, Lock, Eye, EyeOff, Shield, AlertCircle, CheckCircle2,
 } from 'lucide-react';
+import { saveAuthSession } from '../utils/authStorage';
 
 const API = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '' : 'http://localhost:8000');
+
+function extractErrorMessage(data: any, fallback: string): string {
+  if (typeof data?.message === 'string' && data.message.trim()) return data.message;
+  if (typeof data?.error === 'string' && data.error.trim()) return data.error;
+  if (Array.isArray(data?.detail) && data.detail.length > 0) {
+    const first = data.detail[0];
+    if (typeof first?.msg === 'string') return first.msg;
+  }
+  if (typeof data?.detail === 'string' && data.detail.trim()) return data.detail;
+  return fallback;
+}
 
 interface LandingPageProps { onLogin: (user: any) => void; }
 
@@ -47,25 +59,47 @@ export default function LandingPage({ onLogin }: LandingPageProps) {
     setIsLoading(true);
     try {
       if (activeTab === 'user' && authMode === 'signup') {
-        const res = await fetch(`${API}/api/auth/signup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim(), email: cleanEmail, password }) });
-        const data = await res.json();
-        if (data.success && data.user) {
+        if (password.length < 6) {
+          setErrorMessage('Password must be at least 6 characters long.');
+          setIsLoading(false);
+          return;
+        }
+        const res = await fetch(`${API}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name.trim(), email: cleanEmail, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success && data.user && data.token) {
           setSuccessMessage('Account created successfully! Loading workbench...');
-          localStorage.setItem('aids_token', data.token);
-          if (rememberMe) localStorage.setItem('aids_user', JSON.stringify(data.user));
+          saveAuthSession(data.user, data.token, rememberMe);
           setTimeout(() => { onLogin(data.user); navigate('/dashboard'); }, 450);
-        } else { setErrorMessage(data.message || data.error || 'Unable to register account.'); }
+        } else {
+          setErrorMessage(extractErrorMessage(data, 'Unable to register account.'));
+        }
       } else {
-        const res = await fetch(`${API}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: cleanEmail, password, expected_role: activeTab === 'admin' ? 'admin' : undefined }) });
-        const data = await res.json();
-        if (data.success && data.user) {
-          if (activeTab === 'admin' && data.user.role !== 'admin') { setErrorMessage('Access denied. You do not have administrator permissions.'); setIsLoading(false); return; }
+        const res = await fetch(`${API}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            password,
+            expected_role: activeTab === 'admin' ? 'admin' : 'user',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success && data.user && data.token) {
+          if (activeTab === 'admin' && data.user.role !== 'admin') {
+            setErrorMessage('Access denied. You do not have administrator permissions.');
+            setIsLoading(false);
+            return;
+          }
           setSuccessMessage('Authentication successful! Initializing session...');
-          localStorage.setItem('aids_token', data.token);
-          if (rememberMe) localStorage.setItem('aids_user', JSON.stringify(data.user));
+          saveAuthSession(data.user, data.token, activeTab === 'admin' ? true : rememberMe);
           setTimeout(() => { onLogin(data.user); navigate(data.user.role === 'admin' ? '/admin' : '/dashboard'); }, 450);
         } else {
-          setErrorMessage(activeTab === 'admin' ? (data.message || 'Invalid administrator credentials.') : (data.message || 'Invalid email or password.'));
+          const fallback = activeTab === 'admin' ? 'Invalid administrator credentials.' : 'Invalid email or password.';
+          setErrorMessage(extractErrorMessage(data, fallback));
         }
       }
     } catch { setErrorMessage('Unable to connect to authentication service. Please verify your connection.'); }
@@ -202,7 +236,17 @@ export default function LandingPage({ onLogin }: LandingPageProps) {
                   <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#94A3B8', cursor: 'pointer' }}>
                     <input type="checkbox" checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)} /> Remember Me
                   </label>
-                  <a href="#" style={{ color: '#22D3EE', textDecoration: 'none' }}>Forgot Password?</a>
+                  <a
+                    href="#forgot-password"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setErrorMessage(null);
+                      setSuccessMessage('Contact your system administrator or sign up with a new email to reset access.');
+                    }}
+                    style={{ color: '#22D3EE', textDecoration: 'none' }}
+                  >
+                    Forgot Password?
+                  </a>
                 </div>
               )}
 

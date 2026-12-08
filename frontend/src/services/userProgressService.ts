@@ -1,3 +1,5 @@
+import { getStoredToken } from '../utils/authStorage';
+
 const API = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '' : 'http://localhost:8000');
 
 export interface RecentActivityItem {
@@ -145,7 +147,7 @@ export async function fetchUserProgress(user: any): Promise<UserProgressData> {
     return createInitialUserProgress(user);
   }
 
-  const token = localStorage.getItem('aids_token');
+  const token = getStoredToken();
   let progress = getLocalUserProgress(user.id);
 
   if (token) {
@@ -296,7 +298,7 @@ export async function recordProgramExecution(
   saveLocalUserProgress(user.id, p);
 
   // Sync to backend if token available
-  const token = localStorage.getItem('aids_token');
+  const token = getStoredToken();
   if (token) {
     try {
       fetch(`${API}/api/user/progress/execute`, {

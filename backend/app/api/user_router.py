@@ -1,50 +1,17 @@
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
-import os
-from datetime import datetime, date
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.auth_router import get_authenticated_user as _get_current_user
 from app.database import get_db
 from app.models.user import User
 
 router = APIRouter()
-TOKEN_SECRET = os.getenv("AUTH_SECRET", "change-this-local-secret")
-
-
-def _get_current_user(authorization: str | None = Header(None), db: Session = Depends(get_db)) -> User:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid authorization header",
-        )
-    raw_token = authorization.split("Bearer ", 1)[1].strip()
-    try:
-        parts = raw_token.split(".")
-        if len(parts) != 2:
-            raise ValueError()
-        raw_b64, signature = parts
-        expected_sig = hmac.new(TOKEN_SECRET.encode(), raw_b64.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(signature, expected_sig):
-            raise ValueError()
-        padding = "=" * (-len(raw_b64) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(raw_b64 + padding).decode())
-        user_id = payload.get("sub")
-        user = db.query(User).filter(User.id == user_id).first()
-        if not user:
-            raise ValueError()
-        return user
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authentication token",
-        )
 
 
 class RecordExecutionRequest(BaseModel):

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import Navbar from '../components/Navbar';
 import AICopilotModal from '../components/AICopilotModal';
+import { updateStoredUser } from '../utils/authStorage';
 
 export default function Profile({ user, onLogout }: { user: any; onLogout: () => void }) {
   const [name, setName] = useState(user?.name || 'Sairaj Agawane');
@@ -12,7 +13,7 @@ export default function Profile({ user, onLogout }: { user: any; onLogout: () =>
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const updatedUser = { ...user, name, email };
-    localStorage.setItem('aids_user', JSON.stringify(updatedUser));
+    updateStoredUser(updatedUser);
     setSavedStatus(true);
     setTimeout(() => setSavedStatus(false), 2000);
   };

@@ -90,42 +90,16 @@ with engine.begin() as connection:
     except Exception:
         pass
 
-# Seed default admin user if none exists
+# Synchronize configured administrator account on startup
 try:
     from app.database import SessionLocal
-    from app.api.auth_router import _password_hash
-    _db = SessionLocal()
-    admin_exists = _db.query(User).filter(User.role == "admin").first()
-    if not admin_exists:
-        admin_email = os.getenv("ADMIN_EMAIL", "admin@visualizer.pro").lower()
-        admin_pwd = os.getenv("ADMIN_PASSWORD")
-        if not admin_pwd:
-            _db.close()
-            raise RuntimeError("ADMIN_PASSWORD not configured")
-        admin_user = _db.query(User).filter(User.email == admin_email).first()
-        if admin_user:
-            admin_user.role = "admin"
-            admin_user.status = "active"
-        else:
-            now_dt = datetime.utcnow()
-            admin_user = User(
-                name="System Administrator",
-                email=admin_email,
-                role="admin",
-                status="active",
-                password_hash=_password_hash(admin_pwd),
-                first_login_at=now_dt,
-                last_login=now_dt,
-                last_active_date=now_dt.strftime("%Y-%m-%d"),
-                total_login_count=1,
-                current_streak=0,
-                longest_streak=0,
-            )
-            _db.add(admin_user)
-        _db.commit()
-    _db.close()
-except Exception:
-    pass
+    from app.api.auth_router import ensure_admin_account
+    with SessionLocal() as _db:
+        sync_result = ensure_admin_account(_db)
+        if not sync_result.get("synced"):
+            print(f"[Auth] Admin startup sync skipped: {sync_result.get('reason')}")
+except Exception as admin_sync_err:
+    print(f"[Auth] Admin startup sync error: {admin_sync_err}")
 
 from app.api.nlp_router import router as nlp_router
 from app.api.execute_router import router as execute_router

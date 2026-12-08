@@ -27,6 +27,7 @@ import { chapterById, type ChapterId } from './programCatalog';
 import { getProgram } from './data/allPrograms';
 import type { Language, Speed, ExecutionEvent } from './types/dsa';
 import { recordProgramExecution } from './services/userProgressService';
+import { getStoredUser } from './utils/authStorage';
 
 // Visualizer imports
 import ArrayVisualizer from './visualizers/ArrayVisualizer';
@@ -62,16 +63,7 @@ const speedMap: Record<Speed, number> = {
 
 export default function ProgramEditor({ api, chapter = 'array', selectedProgram = 'create', onProgramChange, user }: Props) {
   const trackExecutionSuccess = () => {
-    const activeUser =
-      user ||
-      (() => {
-        try {
-          const raw = localStorage.getItem('aids_user');
-          return raw ? JSON.parse(raw) : null;
-        } catch {
-          return null;
-        }
-      })();
+    const activeUser = user || getStoredUser();
     if (activeUser?.id) {
       recordProgramExecution(
         activeUser,

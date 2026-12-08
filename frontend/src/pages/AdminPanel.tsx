@@ -23,6 +23,8 @@ import {
   Calendar,
 } from 'lucide-react';
 
+import { getStoredToken } from '../utils/authStorage';
+
 const API = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '' : 'http://localhost:8000');
 
 interface AdminPanelProps {
@@ -102,9 +104,9 @@ export default function AdminPanel({ user, onLogout }: AdminPanelProps) {
 
   // Load Real Admin Data
   const loadAdminData = async () => {
-    const token = localStorage.getItem('aids_token');
+    const token = getStoredToken();
     if (!token) {
-      setError('Session token not found.');
+      setError('Session token not found. Please log in again.');
       setIsLoading(false);
       return;
     }
@@ -118,31 +120,34 @@ export default function AdminPanel({ user, onLogout }: AdminPanelProps) {
         'Content-Type': 'application/json',
       };
 
-      // 1. Fetch Stats
-      const statsRes = await fetch(`${API}/api/admin/stats`, { headers });
+      const [statsRes, usersRes, actRes] = await Promise.all([
+        fetch(`${API}/api/admin/stats`, { headers }),
+        fetch(`${API}/api/admin/users`, { headers }),
+        fetch(`${API}/api/admin/login-activity`, { headers }),
+      ]);
+
+      if (statsRes.status === 401 || usersRes.status === 401 || actRes.status === 401) {
+        onLogout();
+        navigate('/');
+        return;
+      }
+      if (statsRes.status === 403 || usersRes.status === 403 || actRes.status === 403) {
+        setError('Access denied. Administrator permissions required.');
+        setIsLoading(false);
+        return;
+      }
+
       if (statsRes.ok) {
         const statsData = await statsRes.json();
-        if (statsData.success) {
-          setStats(statsData.stats);
-        }
+        if (statsData.success) setStats(statsData.stats);
       }
-
-      // 2. Fetch Users
-      const usersRes = await fetch(`${API}/api/admin/users`, { headers });
       if (usersRes.ok) {
         const usersData = await usersRes.json();
-        if (usersData.success) {
-          setUsersList(usersData.users);
-        }
+        if (usersData.success) setUsersList(usersData.users);
       }
-
-      // 3. Fetch Login Activity
-      const actRes = await fetch(`${API}/api/admin/login-activity`, { headers });
       if (actRes.ok) {
         const actData = await actRes.json();
-        if (actData.success) {
-          setActivities(actData.activities);
-        }
+        if (actData.success) setActivities(actData.activities);
       }
     } catch (err: any) {
       setError('Unable to load real admin telemetry from backend.');
@@ -182,7 +187,7 @@ export default function AdminPanel({ user, onLogout }: AdminPanelProps) {
 
   // Toggle user status: Active / Inactive
   const handleToggleStatus = async (targetUser: AdminUser) => {
-    const token = localStorage.getItem('aids_token');
+    const token = getStoredToken();
     if (!token) return;
 
     const newStatus = targetUser.status === 'active' ? 'inactive' : 'active';

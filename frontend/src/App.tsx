@@ -10,27 +10,61 @@ import Navbar from './components/Navbar';
 import AICopilotModal from './components/AICopilotModal';
 import AdminPanel from './pages/AdminPanel';
 import { chapters, type ChapterId, chapterById } from './programCatalog';
+import { clearAuthSession, getStoredToken, getStoredUser, updateStoredUser } from './utils/authStorage';
 
 const API = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '' : 'http://localhost:8000');
 
 type User = { id: number; name: string; email: string; role?: string };
 
 function App() {
-  const [user, setUser] = useState<User | null>(() => {
-    const stored = localStorage.getItem('aids_user');
-    return stored ? (JSON.parse(stored) as User) : null;
-  });
+  const [user, setUser] = useState<User | null>(() => getStoredUser<User>());
 
   const handleLogin = (newUser: User) => {
     setUser(newUser);
-    localStorage.setItem('aids_user', JSON.stringify(newUser));
+    updateStoredUser(newUser);
   };
 
   const handleLogout = () => {
     setUser(null);
-    localStorage.removeItem('aids_user');
-    localStorage.removeItem('aids_token');
+    clearAuthSession();
   };
+
+  // Verify persisted session token with backend on startup/refresh
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      if (user) {
+        setUser(null);
+        clearAuthSession();
+      }
+      return;
+    }
+
+    let cancelled = false;
+    fetch(`${API}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => {
+        if (res.status === 401 || res.status === 403) {
+          if (!cancelled) handleLogout();
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled && data?.success && data?.user) {
+            setUser(data.user);
+            updateStoredUser(data.user);
+          }
+        }
+      })
+      .catch(() => {
+        // Keep current cached state when backend is temporarily unreachable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <BrowserRouter>

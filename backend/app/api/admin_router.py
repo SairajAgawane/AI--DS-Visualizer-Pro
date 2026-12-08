@@ -1,60 +1,20 @@
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
-import os
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from app.api.auth_router import get_admin_user as _verify_admin
 from app.database import get_db
 from app.models.history import OperationHistory
 from app.models.login_activity import LoginActivity
 from app.models.user import User
 
 router = APIRouter()
-TOKEN_SECRET = os.getenv("AUTH_SECRET", "change-this-local-secret")
-
-
-def _verify_admin(authorization: str | None = Header(None), db: Session = Depends(get_db)) -> User:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid authentication token",
-        )
-    raw_token = authorization.split("Bearer ", 1)[1].strip()
-    try:
-        parts = raw_token.split(".")
-        if len(parts) != 2:
-            raise ValueError()
-        raw_b64, signature = parts
-        expected_sig = hmac.new(TOKEN_SECRET.encode(), raw_b64.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(signature, expected_sig):
-            raise ValueError()
-        padding = "=" * (-len(raw_b64) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(raw_b64 + padding).decode())
-        user_id = payload.get("sub")
-        user = db.query(User).filter(User.id == user_id).first()
-        if not user:
-            raise ValueError()
-        if getattr(user, "role", "user") != "admin":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied. You do not have administrator permissions.",
-            )
-        return user
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-        )
 
 
 class UpdateStatusRequest(BaseModel):
